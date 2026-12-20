@@ -66,7 +66,8 @@ def test(api, db, mock):
             raise RuntimeError(f"{path} HTTP {exc.code}") from None
         if path.startswith("/api/"):
             if not obj.get("success") and path == "/api/option/":
-                print("Option error", body["key"], obj.get("message"))
+                if body["key"] != "ChannelGroupRatio":
+                    print("Option error", body["key"], obj.get("message"))
             check(obj.get("success"), f"{path} was not accepted")
             return obj.get("data")
         return obj
@@ -86,6 +87,26 @@ def test(api, db, mock):
     me = call("POST", "/api/user/login", login)
     mock.uid = me["user"]["id"]
     headers.update({"Authorization": "Bearer " + me["access_token"], "New-Api-User": str(me["user"]["id"])})
+    def saved_rules():
+        values = call("GET", "/api/option/")
+        return json.loads(next(row["value"] for row in values if row["key"] == "ChannelGroupRatio"))
+
+    check(saved_rules() == {"default": {"1": 0.5}}, "initial environment not visible")
+    call("PUT", "/api/option/", {"key": "ChannelGroupRatio", "value": "{}"})
+    check(saved_rules() == {}, "unable to clear environment rules")
+    rules = {"default": {"1": 0.13, "2": 0.16}}
+    call("PUT", "/api/option/", {"key": "ChannelGroupRatio", "value": json.dumps(rules)})
+    for invalid in ['{"default":{"1":0}}', '{"default":{"1":1,"1":2}}', 'null', '']:
+        try:
+            call("PUT", "/api/option/", {"key": "ChannelGroupRatio", "value": invalid})
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError("invalid online rule was accepted")
+    check(saved_rules() == rules, "invalid edit overwrote live rules")
+    row = db.execute("SELECT value FROM options WHERE key='ChannelGroupRatio'").fetchone()
+    check(row and json.loads(row[0]) == rules, "rules not persisted")
+    print("PASS initial settings, delete, validation and persisted changes")
     for key, value in [
         ("GroupRatio", {"default": 0.3}),
         ("ModelRatio", {"local-legacy": 1, "local-tiered": 1}),
@@ -184,7 +205,7 @@ def main(binary):
         env = {
             "PATH": os.environ["PATH"], "HOME": directory, "SQLITE_PATH": str(dbfile),
             "HOST": "127.0.0.1", "PORT": str(port), "GIN_MODE": "release",
-            "NEW_API_CHANNEL_RATIOS": '{"default":{"1":0.13,"2":0.16}}',
+            "NEW_API_CHANNEL_RATIOS": '{"default":{"1":0.5}}',
             "MEMORY_CACHE_ENABLED": "false", "BATCH_UPDATE_ENABLED": "false",
         }
         proc = subprocess.Popen([binary, "--log-dir", directory], cwd=directory, env=env,

@@ -8,6 +8,7 @@ from pathlib import Path
 import stat
 import sys
 import tempfile
+import frontend
 
 
 HERE = Path(__file__).resolve().parent
@@ -16,6 +17,20 @@ UPSTREAM = "0143253591179419b6a1a374ee8e350018dd6c66"
 MARK = "// Modified 2026-12-20 by Forgot-Dream: per-channel group pricing.\n"
 # Insertions only, after the given original line. No upstream source is bundled.
 HOOKS = {
+    "model/option.go": (
+        "01a007d0fd68f605fb51c2778e7104b433eeb931fa481f0d3851fe1f9023cf03",
+        {
+            10: '\t"github.com/QuantumNous/new-api/pkg/channelratio"\n',
+            161: "\tcommon.OptionMap[channelratio.Option] = channelratio.DefaultJSON()\n",
+            239: "\tif key == channelratio.Option {\n"
+                 "\t\t_, err := channelratio.ParseOption(value)\n\t\treturn err\n\t}\n",
+            291: "\tif key == channelratio.Option {\n"
+                 "\t\treturn UpdateOptionsBulk(map[string]string{key: value})\n\t}\n",
+            397: "\tif key == channelratio.Option {\n"
+                 "\t\tif err := channelratio.Replace(value); err != nil {\n"
+                 "\t\t\treturn err\n\t\t}\n\t}\n",
+        },
+    ),
     "main.go": (
         "4370da0b89be8cbcfdb327a7bca75cb7f27131b90b61efba950baf602f74263c",
         {
@@ -45,7 +60,9 @@ HOOKS = {
               "\t\t\t\t\treturn rateErr\n\t\t\t\t}\n"},
     ),
 }
+HOOKS.update(frontend.HOOKS)
 EXTRA = {
+    frontend.EDITOR: "overlay/channel-ratio-editor.tsx",
     "pkg/channelratio/rules.go": "channelratio/rules.go",
     "pkg/channelratio/rules_test.go": "channelratio/rules_test.go",
     "pkg/channelratio/LICENSE": "LICENSE",
@@ -66,8 +83,12 @@ def checked_path(root, name):
 def transform(data, digest, hooks, name):
     """Recognize both exact states and reject all other source revisions."""
     lines = data.splitlines(keepends=True)
-    applied = data.startswith(MARK.encode())
-    additions = {0: MARK, **hooks}
+    if name.endswith(".json"):
+        applied = hooks[2].encode() in data
+        additions = hooks
+    else:
+        applied = data.startswith(MARK.encode())
+        additions = {0: MARK, **hooks}
     if applied:
         for pos, text in additions.items():
             block = text.encode().splitlines(keepends=True)

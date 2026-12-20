@@ -15,6 +15,7 @@ import (
 )
 
 const Env = "NEW_API_CHANNEL_RATIOS"
+const Option = "ChannelGroupRatio"
 
 // Rules is immutable after parsing. The zero value leaves all host pricing intact.
 type Rules struct {
@@ -33,12 +34,36 @@ var current atomic.Pointer[Rules]
 
 // Load runs after the host has loaded its environment, before accepting requests.
 func Load() error {
-	rules, err := Parse(os.Getenv(Env))
-	if err != nil {
+	if err := Replace(DefaultJSON()); err != nil {
 		return fmt.Errorf("%s: %w", Env, err)
+	}
+	return nil
+}
+
+// DefaultJSON seeds the settings page until an administrator saves the option.
+func DefaultJSON() string {
+	if raw := strings.TrimSpace(os.Getenv(Env)); raw != "" {
+		return raw
+	}
+	return "{}"
+}
+
+// Replace publishes one validated snapshot to all subsequent lookups.
+func Replace(raw string) error {
+	rules, err := ParseOption(raw)
+	if err != nil {
+		return err
 	}
 	current.Store(&rules)
 	return nil
+}
+
+// ParseOption rejects an empty database payload. An explicit {} disables all rules.
+func ParseOption(raw string) (Rules, error) {
+	if strings.TrimSpace(raw) == "" {
+		return Rules{}, fmt.Errorf("expected JSON object, use {} to clear the overrides")
+	}
+	return Parse(raw)
 }
 
 func Lookup(group string, channel int) (float64, bool) {

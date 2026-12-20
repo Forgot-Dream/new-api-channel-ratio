@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Run against unmodified source. Only disposable copies of five files are edited."""
+"""Run against unmodified source. Only disposable test copies are edited."""
 from pathlib import Path
 import shutil
 import sys
