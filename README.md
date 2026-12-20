@@ -46,20 +46,19 @@ git clone --depth 1 --branch v1.0.0-rc.53 https://github.com/QuantumNous/new-api
 test "$(git -C new-api rev-parse HEAD)" = 0143253591179419b6a1a374ee8e350018dd6c66 || exit 1
 python3 patch.py --check new-api
 python3 patch.py new-api
-python3 source_bundle.py new-api
 git -C new-api status --short
 ```
 
 安装器逐一校验前后端接入文件的 SHA-256，确认匹配后再插入代码。已应用时重复运行不会重复插入。若有源文件变化、目标文件冲突、部分应用或路径含符号链接，安装器会停止。
 
-请在干净的上游 Git 检出目录中操作，先生成源码包，再构建镜像。`source_bundle.py` 校验原始 Git 树以及补丁结果，写入 `VERSION`，将原始源码和补丁产生的文件打包到 `web/public/new-api-channel-source.tar.gz`。它不会递归打包工作目录。构建后可在 **关于** 页面（`/about`）获取完整源码，页脚保持上游原样。请保持该页面可访问。若自行修改程序或构建流程，请同步提供实际运行版本的完整对应源码。
+请使用干净的上游检出目录。补丁保持页脚和关于页原样，构建时不再生成站点源码包。升级旧版时请勿沿用旧的 `web/public/new-api-channel-source.tar.gz` 和前端构建产物。运营者需自行落实下方许可要求。
 
 ### Docker 构建
 
 使用上游自带的 Dockerfile 构建前端和后端。建议给定制镜像使用单独的标签。
 
 ```sh
-docker build -t local/new-api-channel-ratio:v1.0.0-rc.53-r3 new-api
+docker build -t local/new-api-channel-ratio:v1.0.0-rc.53-r4 new-api
 ```
 
 先备份数据库和 Compose 文件，再把 New API 服务的 `image` 换为上述本地标签。先在测试环境验证费率、余额、订阅和重试策略。若有自动更新脚本，请让它使用经过测试的定制镜像，直接换回官方镜像会失去补丁。新版本发布后建议先对照计费路径做兼容性检查。
@@ -86,7 +85,7 @@ python3 patch.py --check new-api
 python3 patch.py --revert new-api
 ```
 
-这条命令只还原安装器管理的源文件。`VERSION`、生成的源码包、数据库、镜像和运行中的容器保持不变。线上若只想停用规则，请在后台移除所有渠道倍率并保存，或在 JSON 模式中写入 `{}` 并保存。
+这条命令只还原安装器管理的源文件。数据库、镜像和运行中的容器保持不变。线上若只想停用规则，请在后台移除所有渠道倍率并保存，或在 JSON 模式中写入 `{}` 并保存。
 
 ## 许可范围
 

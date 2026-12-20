@@ -24,13 +24,10 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
-      - name: Generate and inspect the corresponding source
+      - name: Apply the pricing patch and check unrelated pages
         run: |
           python3 patch.py new-api
-          python3 source_bundle.py new-api
-          cd new-api
-          tar -xOf web/public/new-api-channel-source.tar.gz web/src/features/system-settings/models/channel-ratio-editor.tsx | cmp - ../overlay/channel-ratio-editor.tsx
-          tar -xOf web/public/new-api-channel-source.tar.gz model/option.go | cmp - model/option.go
+          git -C new-api diff --exit-code -- web/src/components/layout/components/footer.tsx web/src/features/about/index.tsx
       - name: Test and build the patched UI
         working-directory: new-api/web
         run: |
@@ -38,7 +35,7 @@ jobs:
           bun run typecheck
           bun run test src/features/system-settings/models/__tests__/group-settings.test.tsx src/features/system-settings/models/__tests__/group-pricing-decimals.test.tsx
           VITE_REACT_APP_VERSION=$(cat ../VERSION) bun run build
-          cmp public/new-api-channel-source.tar.gz dist/new-api-channel-source.tar.gz
+          test ! -e dist/new-api-channel-source.tar.gz
 
   test:
     runs-on: ubuntu-latest

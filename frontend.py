@@ -83,25 +83,6 @@ SECTIONS = {
     ),
 }
 HOOKS = {BASE + name: spec for name, spec in SECTIONS.items()}
-HOOKS["web/src/features/about/index.tsx"] = (
-    "f695ef36277360c199e3277f2ff3af82cd2078ea51f98f048b817fdd1ced38ec",
-    {30: """function ProjectSource() {
-  const { t } = useTranslation()
-  return (
-    <div className='mx-auto flex max-w-6xl justify-end px-4 pt-4 text-sm'>
-      <a className='text-primary underline underline-offset-4' href='/new-api-channel-source.tar.gz' download>
-        {t('Full source')}
-      </a>
-    </div>
-  )
-}
-
-""",
-     143: "        <ProjectSource />\n",
-     151: "        <ProjectSource />\n",
-     164: "        <ProjectSource />\n",
-     176: "      <ProjectSource />\n"},
-)
 
 LOCALES = {
     "en": "9cd88037682289ea5331b995553b680eed7414675377175e28dd0a0ef8d1157c",

@@ -39,9 +39,7 @@ def test(source, root):
     modified = snapshot(root)
     check(original != modified)
     check("web/src/components/layout/components/footer.tsx" not in patch.HOOKS)
-    about = (root / "web/src/features/about/index.tsx").read_text()
-    check("href='/new-api-channel-source.tar.gz'" in about)
-    check(about.count("<ProjectSource />") == 4)
+    check("web/src/features/about/index.tsx" not in patch.HOOKS)
     patch.apply(root)
     check(modified == snapshot(root))
     last = root / list(patch.EXTRA)[-1]
