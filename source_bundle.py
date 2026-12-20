@@ -11,7 +11,7 @@ import tempfile
 import patch
 
 TREE = "180f04133416acc903d928553e007c3a572748bf"
-VERSION = "v1.0.0-rc.53+channel-ratio.2"
+VERSION = "v1.0.0-rc.53+channel-ratio.3"
 
 
 def build(root):
