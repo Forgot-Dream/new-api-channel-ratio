@@ -1,0 +1,9 @@
+/.env
+/.env.*
+/new-api/
+/out/
+/dist/
+*.patch
+*.diff
+*.log
+__pycache__/

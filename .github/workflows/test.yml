@@ -1,0 +1,47 @@
+name: Test
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: QuantumNous/new-api
+          ref: 0143253591179419b6a1a374ee8e350018dd6c66
+          path: new-api
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: new-api/go.mod
+          cache-dependency-path: new-api/go.sum
+      - name: Test independent rules and installer
+        run: |
+          go test -race ./channelratio
+          python3 tests/check_patch.py new-api
+          python3 patch.py new-api
+          python3 patch.py --check new-api
+      - name: Test patched backend
+        working-directory: new-api
+        run: |
+          go test ./pkg/channelratio ./relay/helper ./service ./relay
+          go test -run '^$' ./controller
+          mkdir -p web/dist
+          echo '<title>API tests only</title>' > web/dist/index.html
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/mock-api" .
+      - name: Exercise pricing on a temporary SQLite gateway
+        run: python3 tests/smoke.py "$RUNNER_TEMP/mock-api"
+      - name: Check reversal
+        run: |
+          python3 patch.py --revert new-api
+          git -C new-api diff --exit-code

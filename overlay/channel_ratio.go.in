@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MIT
+// Original integration code for new-api-channel-ratio.
+package helper
+
+import (
+	"net/http"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/channelratio"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
+	hosttypes "github.com/QuantumNous/new-api/types"
+	"github.com/gin-gonic/gin"
+)
+
+// Preserve host pricing for protocols that have separate settlement paths.
+func channelRate(info *relaycommon.RelayInfo, id int, base hosttypes.GroupRatioInfo) hosttypes.GroupRatioInfo {
+	info.ChannelRateMatched = false
+	switch info.RelayFormat {
+	case types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses,
+		types.RelayFormatOpenAIResponsesCompaction, types.RelayFormatClaude,
+		types.RelayFormatGemini, types.RelayFormatOpenAIAlphaSearch,
+		types.RelayFormatEmbedding, types.RelayFormatRerank, types.RelayFormatOpenAIAudio:
+	default:
+		return base
+	}
+	rate, ok := channelratio.Lookup(info.UsingGroup, id)
+	if !ok {
+		return base
+	}
+	info.ChannelRateMatched = true
+	return hosttypes.GroupRatioInfo{GroupRatio: rate, GroupSpecialRatio: rate, HasSpecialRatio: true}
+}
+
+func initialChannelRate(c *gin.Context, info *relaycommon.RelayInfo, base hosttypes.GroupRatioInfo) hosttypes.GroupRatioInfo {
+	id := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
+	return channelRate(info, id, base)
+}
+
+// Use the original unrounded estimate. Scaling a previous rounded quota would
+// lose precision, and a previously free group has no nonzero divisor.
+func estimateForRate(info *relaycommon.RelayInfo, rate float64) (int, error) {
+	if s := info.TieredBillingSnapshot; s != nil && s.BillingMode == "tiered_expr" {
+		return billingexpr.QuotaRoundStrict(s.EstimatedQuotaBeforeGroup * rate)
+	}
+	p := &info.PriceData
+	if p.UsePrice {
+		return common.QuotaFromFloatStrict(p.ApplyOtherRatiosToFloat(p.ModelPrice * common.QuotaPerUnit * rate))
+	}
+	return common.QuotaFromFloatStrict(info.ChannelRateInputUnits * (p.ModelRatio * rate))
+}
+
+// RetryChannelRate receives the next ID explicitly. In the HTTP retry loop
+// the context can still point at the failed channel. The caller has already
+// resolved the new effective group and restored its native rate.
+func RetryChannelRate(c *gin.Context, info *relaycommon.RelayInfo, nextID int) *types.NewAPIError {
+	p := &info.PriceData
+	previouslyMatched := info.ChannelRateMatched
+	next := channelRate(info, nextID, p.GroupRatioInfo)
+	if !previouslyMatched && !info.ChannelRateMatched {
+		return nil
+	}
+	target, err := estimateForRate(info, next.GroupRatio)
+	if err != nil {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError,
+			http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	// The existing billing session reserves only the difference. Keep any
+	// excess until settlement, or let the host refund a failed request.
+	// A free-to-paid switch needs a session even if a very small estimate
+	// rounds down to zero. A genuinely zero-priced model stays free.
+	paid := next.GroupRatio > 0 && (info.TieredBillingSnapshot != nil ||
+		(p.UsePrice && p.ModelPrice > 0) || (!p.UsePrice && p.ModelRatio > 0))
+	if target > p.QuotaToPreConsume || (p.FreeModel && paid) {
+		if apiErr := service.PreConsumeBilling(c, target, info); apiErr != nil {
+			return apiErr
+		}
+		info.FinalPreConsumedQuota = info.Billing.GetPreConsumedQuota()
+	}
+	if paid {
+		p.FreeModel = false
+	}
+	p.QuotaToPreConsume = target
+	p.GroupRatioInfo = next
+	return nil
+}

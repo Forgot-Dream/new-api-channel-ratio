@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: MIT
+package helper
+
+import (
+	"errors"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/channelratio"
+	rc "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	host "github.com/QuantumNous/new-api/types"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+type channelRateWallet struct {
+	rc.BillingSettler
+	reserved int
+	reject   bool
+}
+
+func (w *channelRateWallet) GetPreConsumedQuota() int { return w.reserved }
+func (w *channelRateWallet) ReserveBeforeSubmit(n int) error {
+	if w.reject {
+		return errors.New("insufficient balance")
+	}
+	w.reserved = max(w.reserved, n)
+	return nil
+}
+func (w *channelRateWallet) Reserve(n int) error {
+	w.reserved = max(w.reserved, n)
+	return nil
+}
+
+func setupChannelRate(t *testing.T) (*gin.Context, *rc.RelayInfo) {
+	t.Helper()
+	oldRatios := ratio_setting.GroupRatio2JSONString()
+	oldSpecial := ratio_setting.GroupGroupRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldRatios))
+		require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(oldSpecial))
+		require.NoError(t, channelratio.Load())
+	})
+	t.Setenv(channelratio.Env, `{"default":{"101":0.13,"202":0.16},"blue":{"101":0.5}}`)
+	require.NoError(t, channelratio.Load())
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":0.3,"blue":0.4}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{"member":{"default":0.2}}`))
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	common.SetContextKey(c, constant.ContextKeyChannelId, 101)
+	info := &rc.RelayInfo{UsingGroup: "default", UserGroup: "member", OriginModelName: "rate-test", RelayFormat: types.RelayFormatOpenAI}
+	return c, info
+}
+
+func TestChannelRateEstimateAndRetry(t *testing.T) {
+	c, info := setupChannelRate(t)
+	previous := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previous)) })
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"rate-test":2}`))
+	price, err := ModelPriceHelper(c, info, 1000, &types.TokenCountMeta{})
+	require.NoError(t, err)
+	require.Equal(t, 0.13, price.GroupRatioInfo.GroupRatio)
+	require.Positive(t, price.QuotaToPreConsume)
+	require.Equal(t, int(info.ChannelRateInputUnits*(2*0.13)), price.QuotaToPreConsume)
+	wallet := &channelRateWallet{reserved: price.QuotaToPreConsume}
+	info.Billing = wallet
+	// HTTP retries have not replaced the original ID in the context yet.
+	for _, tc := range []struct {
+		id      int
+		want    float64
+		matched bool
+	}{
+		{202, 0.16, true}, {303, 0.2, false}, {101, 0.13, true},
+	} {
+		info.PriceData.GroupRatioInfo = HandleGroupRatio(c, info)
+		require.Nil(t, RetryChannelRate(c, info, tc.id))
+		require.Equal(t, tc.matched, info.ChannelRateMatched)
+		require.Equal(t, tc.want, info.PriceData.GroupRatioInfo.GroupRatio)
+		require.Equal(t, int(info.ChannelRateInputUnits*(2*tc.want)), info.PriceData.QuotaToPreConsume)
+	}
+	require.Equal(t, int(info.ChannelRateInputUnits*0.4), wallet.reserved)
+	common.SetContextKey(c, constant.ContextKeyAutoGroup, "blue")
+	info.PriceData.GroupRatioInfo = HandleGroupRatio(c, info)
+	require.Nil(t, RetryChannelRate(c, info, 101))
+	require.Equal(t, 0.5, info.PriceData.GroupRatioInfo.GroupRatio)
+	require.Equal(t, int(info.ChannelRateInputUnits), wallet.reserved)
+}
+
+func TestChannelRateTieredSettlement(t *testing.T) {
+	c, info := setupChannelRate(t)
+	info.RelayFormat = types.RelayFormatOpenAIResponses
+	info.PriceData.GroupRatioInfo = initialChannelRate(c, info, HandleGroupRatio(c, info))
+	info.PriceData.QuotaToPreConsume = 130
+	wallet := &channelRateWallet{reserved: 130}
+	info.Billing = wallet
+	expr := `tier("test", p * 2)`
+	info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{
+		BillingMode: "tiered_expr", GroupRatio: 0.13, EstimatedQuotaBeforeGroup: 1000,
+		EstimatedQuotaAfterGroup: 130, QuotaPerUnit: 500000, ExprString: expr, ExprHash: billingexpr.ExprHashString(expr),
+	}
+	for _, id := range []int{202, 101} {
+		info.PriceData.GroupRatioInfo = HandleGroupRatio(c, info)
+		require.Nil(t, RetryChannelRate(c, info, id))
+		require.Nil(t, service.PrepareTieredBillingForSelectedGroup(c, info))
+		ok, actual, result := service.TryTieredSettle(info, billingexpr.TokenParams{P: 2000})
+		require.True(t, ok)
+		require.NotNil(t, result)
+		require.Equal(t, map[int]int{202: 320, 101: 260}[id], actual)
+		require.Equal(t, 160, wallet.reserved)
+		require.Equal(t, info.PriceData.GroupRatioInfo.GroupRatio, info.TieredBillingSnapshot.GroupRatio)
+	}
+}
+
+func TestChannelRateReserveFailure(t *testing.T) {
+	c, info := setupChannelRate(t)
+	info.Billing = &channelRateWallet{reserved: 130, reject: true}
+	info.PriceData = host.PriceData{UsePrice: true, ModelPrice: 0.002, QuotaToPreConsume: 130}
+	info.PriceData.GroupRatioInfo = HandleGroupRatio(c, info)
+	require.NotNil(t, RetryChannelRate(c, info, 202))
+	require.Equal(t, 130, info.Billing.GetPreConsumedQuota())
+}
+
+func TestChannelRateFallback(t *testing.T) {
+	c, info := setupChannelRate(t)
+	base := HandleGroupRatio(c, info)
+	require.Equal(t, 0.2, base.GroupRatio)
+	require.Equal(t, base, channelRate(info, 303, base))
+	info.UserGroup = "other"
+	base = HandleGroupRatio(c, info)
+	require.Equal(t, 0.3, base.GroupRatio)
+	require.Equal(t, base, channelRate(info, 303, base))
+	info.RelayFormat = types.RelayFormatTask
+	require.Equal(t, base, initialChannelRate(c, info, base))
+	info.RelayFormat = types.RelayFormatOpenAI
+	t.Setenv(channelratio.Env, "")
+	require.NoError(t, channelratio.Load())
+	require.Equal(t, base, initialChannelRate(c, info, base))
+}
